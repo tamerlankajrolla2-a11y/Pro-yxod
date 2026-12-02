@@ -419,15 +419,12 @@ const state = { cat: "all", goal: "all", stock: "all", brand: "", q: "", sort: "
 const RANK = { in: 0, order: 1, out: 2 };
 let cart = loadCart();
 
-/* ---------- Загрузка товаров: из базы, если она подключена ---------- */
+/* ---------- Загрузка товаров из базы (Cloudflare) ---------- */
 async function loadProducts(){
   const local = PRODUCTS.filter(p => !p.hidden);
-  const sb = await getSb();
-  if (!sb) return local;
   try {
-    const { data, error } = await sb.from("products").select("*").eq("hidden", false).order("sort");
-    if (error) throw error;
-    return data.map(fromDb);
+    const data = await api("/products");
+    return data.length ? data.map(fromDb) : local;
   } catch(e){ console.warn("База недоступна, показываю запасной список", e); return local; }
 }
 

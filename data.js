@@ -7,15 +7,8 @@ const SHOP = {
   instagram: "https://instagram.com/pro_yxod_kz"
 };
 
-/* SUPABASE
-   Вставьте Project URL и anon (или publishable) key из Supabase → Project Settings → API.
-   Пока здесь пусто, сайт показывает товары из списка ниже, а админка не работает. */
-const SUPABASE_URL = "https://bieddzymmsqrspmdiczg.supabase.co";
-const SUPABASE_KEY = "sb_publishable_UviWodhTFBBt8E_XxtjjSQ_tqT3y-_U";
-
-/* Почта пользователя-админа из Supabase → Authentication → Users.
-   Если вписать её здесь, в админке нужно вводить только пароль. */
-const ADMIN_EMAIL = "admin@pro-yxod.kz";
+/* БАЗА ДАННЫХ — Cloudflare (Worker + D1). Товары, наличие, цены и фото хранятся там. */
+const API = "https://pro-yxod-api.tamerlankajrolla2.workers.dev";
 
 /* Разделы. id попадает в ссылку: сайт/#tonery откроет сразу тонеры */
 const CATS = [
@@ -226,21 +219,21 @@ const toDb = p => ({ id:p.id, cat:p.cat, brand:p.brand, name:p.name, vol:p.vol, 
   key:p.key, goals:p.goals, descr:p.desc, perks:p.perks, photo:p.photo || "-", stock:p.stock, order_days:p.days, hidden:p.hidden,
   sort:p.sort, updated_at:new Date().toISOString() });
 
-/* Подключение к Supabase (библиотека грузится только если ключи заполнены) */
-let _sbPromise = null;
-function getSb(){
-  if (!SUPABASE_URL || !SUPABASE_KEY) return Promise.resolve(null);
-  if (_sbPromise) return _sbPromise;
-  _sbPromise = new Promise(resolve => {
-    const done = () => { try { resolve(window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY)); } catch(e){ console.warn(e); resolve(null); } };
-    if (window.supabase) return done();
-    const s = document.createElement("script");
-    s.src = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2";
-    s.onload = done;
-    s.onerror = () => resolve(null);
-    document.head.appendChild(s);
-  });
-  return _sbPromise;
+/* Запрос к базе. Токен админа хранится в браузере после входа. */
+const TOKEN_KEY = "pyk-admin-token";
+const getToken = () => { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch(e){ return ""; } };
+const setToken = t => { try { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); } catch(e){} };
+async function api(path, { method = "GET", body, raw, type } = {}){
+  const headers = {};
+  const t = getToken(); if (t) headers.Authorization = "Bearer " + t;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (raw) headers["Content-Type"] = type || "image/jpeg";
+  let r;
+  try { r = await fetch(API + path, { method, headers, body: raw || (body !== undefined ? JSON.stringify(body) : undefined) }); }
+  catch(e){ throw Object.assign(new Error("Failed to fetch"), { status: 0 }); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(d.error || ("Ошибка " + r.status)), { status: r.status });
+  return d;
 }
 
 /* Рисованная заглушка вместо фото */

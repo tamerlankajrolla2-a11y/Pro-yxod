@@ -122,26 +122,13 @@ input[type=color]{height:46px;padding:4px}
 </head>
 <body>
 
-<!-- Нет ключей Supabase -->
-<section class="center" id="setup" hidden>
-  <div class="panel setup">
-    <h1>Админка ещё не подключена</h1>
-    <p>Чтобы управлять товарами, подключите базу данных Supabase:</p>
-    <ol>
-      <li>Выполните скрипт <code>supabase-setup.sql</code> в Supabase → SQL Editor.</li>
-      <li>Создайте пользователя в Authentication → Users.</li>
-      <li>Впишите Project URL и anon key в файл <code>data.js</code>.</li>
-    </ol>
-  </div>
-</section>
-
 <!-- Вход -->
 <section class="center" id="login" hidden>
   <form class="panel" id="loginForm">
     <h1>Вход в админку</h1>
     <p>PRO_YXOD_KZ: наличие, цены и товары</p>
     <a href="./" style="font-weight:600;color:var(--moss)">Вернуться на сайт</a>
-    <label class="f" id="emailWrap">Почта<input id="email" type="email" autocomplete="username"></label>
+    <input id="email" type="text" autocomplete="username" value="admin" hidden>
     <label class="f">Пароль <small>вводите английскими буквами</small><input id="pass" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" required></label>
     <p class="err" id="loginErr" hidden></p>
     <button class="btn btn-dark" type="submit" id="loginBtn">Войти</button>
@@ -230,7 +217,7 @@ input[type=color]{height:46px;padding:4px}
 <script src="data.js"></script>
 <script>
 const $ = s => document.querySelector(s);
-let sb = null, items = [];
+let items = [];
 const view = { f: "all", cat: "all", q: "" };
 let edit = null;          // редактируемый товар
 let newPhoto = null;      // выбранный файл фото (Blob)
@@ -240,34 +227,29 @@ let tt;
 function toast(msg, bad){ const t = $("#toast"); t.textContent = msg; t.classList.toggle("bad", !!bad); t.classList.add("show"); clearTimeout(tt); tt = setTimeout(() => t.classList.remove("show"), bad ? 4000 : 1600); }
 function explain(error){
   const m = (error && (error.message || error.error_description)) || "";
-  if (/Invalid login/i.test(m)) return ADMIN_EMAIL ? "Неверный пароль. Проверьте, что включена английская раскладка" : "Неверная почта или пароль";
-  if (/JWT|expired|not authenticated/i.test(m)) return "Сессия истекла. Войдите заново";
+  if (error && error.status === 401 && /Неверный пароль/.test(m)) return "Неверный пароль. Проверьте, что включена английская раскладка";
+  if (error && error.status === 401) return "Сессия истекла. Войдите заново";
   if (/Failed to fetch|NetworkError/i.test(m)) return "Нет связи с базой. Проверьте интернет";
   return "Не получилось сохранить: " + (m || "неизвестная ошибка");
 }
-const show = id => ["setup","login","app"].forEach(x => $("#" + x).hidden = x !== id);
+const show = id => ["login","app"].forEach(x => $("#" + x).hidden = x !== id);
 
 /* ---------- Старт и вход ---------- */
-(async () => {
-  sb = await getSb();
-  if (!sb) return show("setup");
-  const { data } = await sb.auth.getSession();
-  if (ADMIN_EMAIL) { $("#emailWrap").hidden = true; $("#email").value = ADMIN_EMAIL; }
-  data.session ? openApp() : (show("login"), $(ADMIN_EMAIL ? "#pass" : "#email").focus());
-  sb.auth.onAuthStateChange((ev) => { if (ev === "SIGNED_OUT") show("login"); });
-})();
+if (getToken()) openApp(); else { show("login"); $("#pass").focus(); }
 
 $("#loginForm").addEventListener("submit", async e => {
   e.preventDefault();
   const btn = $("#loginBtn"); btn.disabled = true; $("#loginErr").hidden = true;
-  const email = (ADMIN_EMAIL || $("#email").value).trim();
-  if (!email) { btn.disabled = false; $("#loginErr").textContent = "Впишите почту"; $("#loginErr").hidden = false; return; }
-  const { error } = await sb.auth.signInWithPassword({ email, password: $("#pass").value });
-  btn.disabled = false;
-  if (error) { $("#loginErr").textContent = explain(error); $("#loginErr").hidden = false; return; }
-  openApp();
+  try {
+    const d = await api("/login", { method: "POST", body: { password: $("#pass").value } });
+    setToken(d.token); $("#pass").value = "";
+    if (d.first) toast("Пароль сохранён. Запомните его");
+    openApp();
+  } catch(err){ $("#loginErr").textContent = explain(err); $("#loginErr").hidden = false; }
+  finally { btn.disabled = false; }
 });
-$("#logout").addEventListener("click", () => sb.auth.signOut());
+$("#logout").addEventListener("click", async () => { try { await api("/logout", { method: "POST" }); } catch(e){} setToken(""); show("login"); });
+function relogin(){ setToken(""); show("login"); $("#loginErr").textContent = "Сессия истекла. Войдите заново"; $("#loginErr").hidden = false; }
 
 async function openApp(){
   show("app");
@@ -279,13 +261,14 @@ async function openApp(){
 }
 
 async function load(){
-  const { data, error } = await sb.from("products").select("*").order("sort");
-  if (error) { $("#list").innerHTML = `<p class="empty">${esc(explain(error))}</p>`; return; }
+  let data;
+  try { data = await api("/products?all=1"); }
+  catch(err){ if (err.status === 401) return relogin(); $("#list").innerHTML = `<p class="empty">${esc(explain(err))}</p>`; return; }
   if (!data.length && !load.seeded) {
     load.seeded = true;
     $("#list").innerHTML = `<p class="empty">Первый вход: загружаем товары в базу…</p>`;
-    const ins = await sb.from("products").insert(PRODUCTS.map(toDb)).select("id");
-    if (ins.error) { $("#list").innerHTML = `<p class="empty">${esc(explain(ins.error))}</p>`; return; }
+    try { await api("/products", { method: "POST", body: { rows: PRODUCTS.map(toDb) } }); }
+    catch(err){ $("#list").innerHTML = `<p class="empty">${esc(explain(err))}</p>`; return; }
     return load();
   }
   items = data.map(fromDb);
@@ -336,8 +319,8 @@ function row(p){
 
 /* ---------- Быстрые изменения из списка ---------- */
 async function patch(id, fields, okMsg){
-  const { data, error } = await sb.from("products").update({ ...fields, updated_at: new Date().toISOString() }).eq("id", id).select("id");
-  if (error || !data || !data.length) { toast(error ? explain(error) : "Нет прав на изменение. Войдите заново", true); return false; }
+  try { await api("/products/" + encodeURIComponent(id), { method: "PATCH", body: fields }); }
+  catch(err){ toast(explain(err), true); if (err.status === 401) relogin(); return false; }
   toast(okMsg); return true;
 }
 
@@ -360,8 +343,8 @@ document.addEventListener("click", async e => {
       setTimeout(() => { if (t.isConnected) { t.dataset.armed = ""; t.textContent = "Удалить"; } }, 4000);
       return;
     }
-    const { data, error } = await sb.from("products").delete().eq("id", d.delrow).select("id");
-    if (error || !data || !data.length) return toast(error ? explain(error) : "Нет прав на удаление. Войдите заново", true);
+    try { await api("/products/" + encodeURIComponent(d.delrow), { method: "DELETE" }); }
+    catch(err){ toast(explain(err), true); if (err.status === 401) relogin(); return; }
     items = items.filter(x => x.id !== d.delrow); render(); toast("Товар удалён");
   }
   else if (d.close !== undefined) $("#dlg").close();
@@ -458,10 +441,7 @@ $("#form").addEventListener("submit", async e => {
     const id = edit.id || "p" + Date.now().toString(36);
     let photo = edit._photo || "";
     if (newPhoto) {
-      const path = `${id}-${Date.now()}.jpg`;
-      const up = await sb.storage.from("photos").upload(path, newPhoto, { contentType: "image/jpeg", upsert: true });
-      if (up.error) throw up.error;
-      photo = sb.storage.from("photos").getPublicUrl(path).data.publicUrl;
+      photo = (await api("/photo", { method: "POST", raw: newPhoto, type: newPhoto.type || "image/jpeg" })).url;
     }
     const p = {
       id, name, photo,
@@ -474,15 +454,12 @@ $("#form").addEventListener("submit", async e => {
       hidden: $("#fHidden").checked,
       sort: isNew ? (items.reduce((m,x) => Math.max(m, x.sort), 0) + 1) : edit.sort
     };
-    const q = isNew ? sb.from("products").insert(toDb(p)).select("id") : sb.from("products").update(toDb(p)).eq("id", id).select("id");
-    const { data, error } = await q;
-    if (error) throw error;
-    if (!data || !data.length) throw new Error("Нет прав на изменение. Войдите заново");
+    await api("/products/" + encodeURIComponent(id), { method: "PUT", body: toDb(p) });
     if (isNew) items.push(p); else items[items.findIndex(x => x.id === id)] = p;
     $("#dlg").close();
     render();
     toast(isNew ? "Товар добавлен" : "Сохранено");
-  } catch(err){ toast(explain(err), true); }
+  } catch(err){ toast(explain(err), true); if (err.status === 401) { $("#dlg").close(); relogin(); } }
   finally { btn.disabled = false; btn.textContent = "Сохранить"; }
 });
 
@@ -493,8 +470,8 @@ $("#del").addEventListener("click", async () => {
   const b = $("#del");
   if (!b.dataset.armed) { b.dataset.armed = "1"; b.textContent = "Нажмите ещё раз, чтобы удалить"; delTimer = setTimeout(resetDel, 4000); return; }
   resetDel();
-  const { data, error } = await sb.from("products").delete().eq("id", edit.id).select("id");
-  if (error || !data || !data.length) return toast(error ? explain(error) : "Нет прав на удаление. Войдите заново", true);
+  try { await api("/products/" + encodeURIComponent(edit.id), { method: "DELETE" }); }
+  catch(err){ toast(explain(err), true); if (err.status === 401) { $("#dlg").close(); relogin(); } return; }
   items = items.filter(x => x.id !== edit.id);
   $("#dlg").close(); render(); toast("Товар удалён");
 });
